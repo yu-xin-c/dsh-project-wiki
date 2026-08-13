@@ -1,0 +1,7 @@
+# Mount one Host service and publish its Web conversation view.
+- insert:
+    - id: dsh-project-wiki
+      name: '@dsh-external/dsh-project-wiki'
+      config:
+        directory: .dsh/wiki
+        maxPages: 1000
