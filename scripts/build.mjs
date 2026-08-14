@@ -56,7 +56,6 @@ await build({
   platform: 'browser',
   target: 'es2022',
   outfile: 'lib/client.js',
-  sourcemap: true,
   external: [
     'react',
     'react/jsx-runtime',

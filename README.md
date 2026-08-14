@@ -33,7 +33,9 @@ dsh plugin --profile web add /absolute/path/to/dsh-project-wiki
 dsh web
 ```
 
-Or install the published GitHub repository directly:
+Or install the GitHub repository directly. The repository includes prebuilt
+Host and Web bundles, so this command does not require pnpm build-script
+approval:
 
 ```bash
 dsh plugin --profile web add github:yu-xin-c/dsh-project-wiki
