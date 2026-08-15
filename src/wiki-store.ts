@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parse, stringify } from 'yaml'
 import type {
@@ -111,6 +111,20 @@ function deriveSummary(body: string): string {
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child)
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+async function nearestExistingRealPath(candidate: string): Promise<string> {
+  let current = candidate
+  for (;;) {
+    try {
+      return await realpath(current)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      const parent = path.dirname(current)
+      if (parent === current) throw error
+      current = parent
+    }
+  }
 }
 
 function serializePage(page: WikiPage): string {
@@ -226,8 +240,20 @@ export class WikiStore {
   }
 
   async ensureLayout(): Promise<void> {
-    await mkdir(this.pagesDirectory, { recursive: true })
-    await mkdir(this.proposalsDirectory, { recursive: true })
+    const workspaceRealPath = await realpath(this.workspacePath)
+    const ancestorRealPath = await nearestExistingRealPath(this.root)
+    if (!isInside(workspaceRealPath, ancestorRealPath)) {
+      throw new Error('Wiki directory leaves the workspace through a symbolic link')
+    }
+    await mkdir(this.root, { recursive: true })
+    const wikiRealPath = await realpath(this.root)
+    if (!isInside(workspaceRealPath, wikiRealPath)) {
+      throw new Error('Wiki directory leaves the workspace through a symbolic link')
+    }
+    await Promise.all([
+      mkdir(this.pagesDirectory, { recursive: true }),
+      mkdir(this.proposalsDirectory, { recursive: true }),
+    ])
   }
 
   async listPages(): Promise<WikiPage[]> {
@@ -404,7 +430,9 @@ export class WikiStore {
       const staleSources: string[] = []
       for (const source of page.sources) {
         try {
-          const current = await this.hashFile(path.join(this.workspacePath, source.path))
+          const [validated] = await this.validateSourcePaths([source.path])
+          if (validated === undefined) throw new Error('Source path is empty')
+          const current = await this.hashFile(path.join(this.workspacePath, validated))
           if (current !== source.sha256) staleSources.push(source.path)
         } catch {
           staleSources.push(source.path)
@@ -422,6 +450,11 @@ export class WikiStore {
   }
 
   private async validateSourcePaths(paths: readonly string[]): Promise<string[]> {
+    await this.ensureLayout()
+    const [workspaceRealPath, wikiRealPath] = await Promise.all([
+      realpath(this.workspacePath),
+      realpath(this.root),
+    ])
     const normalized: string[] = []
     for (const sourcePath of paths) {
       const value = sourcePath.trim()
@@ -430,6 +463,13 @@ export class WikiStore {
       const absolute = path.resolve(this.workspacePath, value)
       if (!isInside(this.workspacePath, absolute)) throw new Error(`Source path '${value}' leaves the workspace`)
       if (isInside(this.root, absolute)) throw new Error(`Source path '${value}' cannot point into the wiki directory`)
+      const targetRealPath = await realpath(absolute)
+      if (!isInside(workspaceRealPath, targetRealPath)) {
+        throw new Error(`Source path '${value}' leaves the workspace through a symbolic link`)
+      }
+      if (isInside(wikiRealPath, targetRealPath)) {
+        throw new Error(`Source path '${value}' cannot point into the wiki directory`)
+      }
       const metadata = await stat(absolute)
       if (!metadata.isFile()) throw new Error(`Source path '${value}' must point to a file`)
       if (metadata.size > MAX_SOURCE_BYTES) throw new Error(`Source path '${value}' exceeds 20 MiB`)

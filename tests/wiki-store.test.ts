@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -90,4 +90,37 @@ test('rejects source paths outside the workspace', async () => {
       /leaves the workspace/,
     )
   })
+})
+
+test('rejects source symlinks that leave the workspace', { skip: process.platform === 'win32' }, async () => {
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'dsh-project-wiki-outside-'))
+  try {
+    await fixture(async (root, store) => {
+      const externalSource = path.join(outside, 'external.txt')
+      await writeFile(externalSource, 'outside\n')
+      await symlink(externalSource, path.join(root, 'linked.txt'))
+
+      await assert.rejects(
+        store.savePage({ title: 'Unsafe link', body: 'No.', sourcePaths: ['linked.txt'] }, actor),
+        /leaves the workspace through a symbolic link/,
+      )
+    })
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('rejects a wiki directory symlink that leaves the workspace', { skip: process.platform === 'win32' }, async () => {
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'dsh-project-wiki-root-outside-'))
+  try {
+    await fixture(async (root, store) => {
+      await symlink(outside, path.join(root, '.dsh'))
+      await assert.rejects(
+        store.listPages(),
+        /Wiki directory leaves the workspace through a symbolic link/,
+      )
+    })
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+  }
 })

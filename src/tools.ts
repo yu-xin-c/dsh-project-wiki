@@ -55,7 +55,8 @@ export function registerWikiTools(service: WikiService, agent: ToolAgent): () =>
       async execute(args: SearchArgs, exec: ToolRunContext) {
         if (exec.agent !== agent || exec.signal.aborted) return json({ ok: false, code: 'cancelled' })
         try {
-          return json({ ok: true, hits: await service.search(scope, args.query, args.limit ?? 12, exec.signal) })
+          const limit = Math.max(1, Math.min(args.limit ?? 12, 50))
+          return json({ ok: true, hits: await service.search(scope, args.query, limit, exec.signal) })
         } catch (error) { return failure(error, exec.signal) }
       },
       presentCall: (args: SearchArgs) => present('Search project Wiki', 'read', args.query),
