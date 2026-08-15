@@ -458,7 +458,7 @@ export function WikiView({
   }
 
   return (
-    <div className="dsh-wiki-shell" ref={shellRef}>
+    <div className="dsh-wiki-shell" data-conversation-composer-overlay="" ref={shellRef}>
       <header className="dsh-wiki-topbar">
         <div className="dsh-wiki-brand"><span><BookOpenText /></span><div><h1>{t('title')}</h1><p>{snapshot?.scope.workspaceName}</p></div></div>
         <div className="dsh-wiki-toolbar">
