@@ -18,6 +18,7 @@ export interface WikiPageSummaryView {
   readonly title: string
   readonly summary: string
   readonly tags: readonly string[]
+  readonly links: readonly string[]
   readonly sourceCount: number
   readonly staleSources: readonly string[]
   readonly status: WikiStatus

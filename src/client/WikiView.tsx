@@ -9,6 +9,7 @@ import {
   Inbox,
   Link2,
   LoaderCircle,
+  Network,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { buildWikiGraph } from './graph.js'
 import type { Translate, WikiViewProps } from './contracts.js'
 import type {
   SaveWikiPageInput,
@@ -30,6 +32,7 @@ import type {
   WikiProposalView,
   WikiStatus,
 } from './protocol.js'
+import { WikiGraph } from './WikiGraph.js'
 
 const POLL_INTERVAL_MS = 30_000
 
@@ -328,7 +331,7 @@ export function WikiView({
   t, useWikiState, refresh, openPage, search, savePage, deletePage, approveProposal, rejectProposal, scanStale,
 }: WikiViewProps): JSX.Element {
   const state = useWikiState(value => value)
-  const [section, setSection] = useState<'pages' | 'proposals'>('pages')
+  const [section, setSection] = useState<'pages' | 'graph' | 'proposals'>('pages')
   const [query, setQuery] = useState('')
   const [editor, setEditor] = useState<EditorState>()
   const [selectedProposalId, setSelectedProposalId] = useState<string>()
@@ -352,6 +355,7 @@ export function WikiView({
   const snapshot = state.snapshot
   const pages = snapshot?.pages ?? []
   const proposals = snapshot?.proposals ?? []
+  const graph = useMemo(() => buildWikiGraph(pages), [pages])
   const pageById = useMemo(() => new Map(pages.map(page => [page.id, page])), [pages])
   const visiblePages = state.searchHits === undefined
     ? pages
@@ -362,8 +366,11 @@ export function WikiView({
   const selectedProposal = proposals.find(item => item.id === selectedProposalId) ?? proposals[0]
   const currentCount = pages.filter(page => page.status === 'current').length
   const staleCount = pages.length - currentCount
+  const sectionSelection = section === 'pages'
+    ? state.selectedPage?.id ?? ''
+    : section === 'proposals' ? selectedProposal?.id ?? '' : 'graph'
   const scrollKey = editor === undefined
-    ? `${section}:${section === 'pages' ? state.selectedPage?.id ?? '' : selectedProposal?.id ?? ''}`
+    ? `${section}:${sectionSelection}`
     : `editor:${editor.id ?? 'new'}`
 
   useLayoutEffect(() => {
@@ -479,6 +486,7 @@ export function WikiView({
         <aside className="dsh-wiki-sidebar">
           <div className="dsh-wiki-segmented">
             <button type="button" className={section === 'pages' ? 'is-active' : ''} onClick={() => setSection('pages')}><FileText />{t('pages')}<span>{pages.length}</span></button>
+            <button type="button" className={section === 'graph' ? 'is-active' : ''} onClick={() => { setSection('graph'); setEditor(undefined) }}><Network />{t('graph')}<span>{graph.links.length}</span></button>
             <button type="button" className={section === 'proposals' ? 'is-active' : ''} onClick={() => setSection('proposals')}><Inbox />{t('proposals')}<span>{proposals.length}</span></button>
           </div>
           {section === 'pages' && (
@@ -497,12 +505,28 @@ export function WikiView({
               <ProposalListItem key={proposal.id} proposal={proposal} active={selectedProposal?.id === proposal.id} onOpen={() => setSelectedProposalId(proposal.id)} />
             ))}
             {section === 'proposals' && proposals.length === 0 && <div className="dsh-wiki-list-empty">{t('emptyProposal')}</div>}
+            {section === 'graph' && (
+              <div className="dsh-wiki-graph-summary">
+                <dl>
+                  <div><dt>{t('graphNodes')}</dt><dd>{graph.nodes.length}</dd></div>
+                  <div><dt>{t('graphEdges')}</dt><dd>{graph.links.length}</dd></div>
+                  <div><dt>{t('graphUnresolved')}</dt><dd>{graph.unresolvedCount}</dd></div>
+                </dl>
+                <div className="dsh-wiki-graph-legend">
+                  <span className="is-current">{t('current')}</span>
+                  <span className="is-stale">{t('stale')}</span>
+                  <span className="is-missing">{t('graphUnresolved')}</span>
+                </div>
+              </div>
+            )}
           </div>
         </aside>
 
         <main className="dsh-wiki-main">
           {editor !== undefined ? (
             <WikiEditor editor={editor} t={t} busy={busy === 'save'} error={actionError} onChange={setEditor} onCancel={() => { setEditor(undefined); setActionError(undefined) }} onSave={handleSave} />
+          ) : section === 'graph' ? (
+            <WikiGraph graph={graph} selectedPageId={state.selectedPage?.id} t={t} onOpen={handleOpen} />
           ) : section === 'proposals' ? (
             selectedProposal === undefined
               ? <div className="dsh-wiki-empty"><Inbox /><h2>{t('emptyProposal')}</h2></div>

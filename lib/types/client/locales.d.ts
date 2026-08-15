@@ -3,6 +3,7 @@ export declare const zh: {
     tab: string;
     title: string;
     pages: string;
+    graph: string;
     proposals: string;
     search: string;
     create: string;
@@ -16,6 +17,13 @@ export declare const zh: {
     emptySelection: string;
     emptyProposal: string;
     noResults: string;
+    graphEmpty: string;
+    graphNodes: string;
+    graphEdges: string;
+    graphUnresolved: string;
+    fitGraph: string;
+    zoomIn: string;
+    zoomOut: string;
     edit: string;
     delete: string;
     cancel: string;

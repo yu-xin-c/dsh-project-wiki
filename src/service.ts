@@ -42,6 +42,7 @@ export interface WikiPageSummary {
   readonly title: string
   readonly summary: string
   readonly tags: readonly string[]
+  readonly links: readonly string[]
   readonly sourceCount: number
   readonly staleSources: readonly string[]
   readonly status: 'current' | 'stale'
@@ -77,6 +78,7 @@ function summaryOf(page: WikiPage): WikiPageSummary {
     title: page.title,
     summary: page.summary,
     tags: page.tags,
+    links: page.links,
     sourceCount: page.sources.length,
     staleSources: page.staleSources,
     status: page.status,
