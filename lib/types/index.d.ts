@@ -6,6 +6,8 @@ export interface Config {
     readonly maxPages?: number;
     /** When true, agents can only read the Wiki; propose/import/apply tools are not installed. */
     readonly readonly?: boolean;
+    /** Persist redacted user/model turn notes for later review or consolidation. */
+    readonly captureDrafts?: boolean;
     /** When true, session notes are consolidated into review proposals by the agent's own model. */
     readonly autoDraft?: boolean;
     /** Min idle time after the last turn before auto-draft consolidation may run. */

@@ -55,6 +55,7 @@ export interface WikiProposal {
 }
 /** One archived revision of a page, kept for auditability when a page is overwritten. */
 export interface WikiHistoryEntry {
+    readonly id: string;
     readonly revision: number;
     readonly slug: string;
     readonly title: string;

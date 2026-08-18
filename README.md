@@ -38,7 +38,7 @@ DSH Project Wiki 提供一层可控的项目记忆：
 | 知识共享 | `wiki_export` / `wiki_import` 打包或导入 Wiki，导入内容一律先成为待审提案 |
 | 密钥防护 | 页面和提案落盘前扫描常见密钥形状，命中即拒绝，避免密钥进入 git 历史 |
 | 分层记忆 | 页面分为 `knowledge` 与 `conventions`（稳定项目规则，会话摘要中置顶） |
-| 会话草稿 | 每个根 Agent 回合自动追加到 `notes.md`（密钥已脱敏），作为原始记忆层 |
+| 会话草稿 | `captureDrafts: true` 时把真实用户/模型回合追加到 `notes.md`（密钥已脱敏），作为原始记忆层 |
 | 自动沉淀 | `autoDraft: true` 时按空闲+冷却策略把草稿交给 Agent 自身模型抽取，产出**待审提案**；带配额退避与现有页面去重引导 |
 | Agent 工具 | 根 Agent 可以搜索、读取、检查来源、创建提案和应用提案 |
 
@@ -157,15 +157,15 @@ Wiki 必须依附于一个仍然存在的源 Session，并且 Session 的目录�
 .dsh/wiki/
 ├── pages/             # 已接受页面，Markdown + YAML frontmatter
 ├── proposals/         # 待审核提案，JSON
-├── history/           # 被覆盖或删除版本的归档（按 slug-revision 命名）
-├── notes.md           # 原始会话记忆（每个回合追加，密钥已脱敏）
+├── history/           # 被覆盖或删除版本的归档（按稳定 page ID + revision 命名）
+├── notes.md           # 可选的原始会话记忆（密钥已脱敏）
 ├── .auto-draft.json   # 自动沉淀的消费游标（每会话已处理的 seq）
 └── .index.sqlite      # 派生的 SQLite FTS5 全文索引
 ```
 
 页面 frontmatter 保存 ID、slug、revision、kind、标签、来源指纹、状态、时间和操作者；正文保持普通 Markdown。可以删除 `.index.sqlite`，插件会根据 `pages/` 中的 Markdown 重新建立索引。
 
-建议把 `pages/` 纳入 Git。是否提交 `proposals/`、`history/` 和 `.index.sqlite` 可以按团队策略决定，通常不需要提交派生索引。
+建议把 `pages/` 纳入 Git。是否提交 `proposals/` 和 `history/` 可以按团队策略决定；`.index.sqlite` 是派生索引，通常不需要提交。`notes.md` 可能包含会话文本，即使启用了密钥形状脱敏，也建议默认加入 `.gitignore`，仅在明确审查后共享。
 
 ## 来源与过期检测
 
@@ -198,6 +198,7 @@ status: current
 - SQLite 索引是派生数据，不会取代可审查的 Markdown。
 - 页面上限默认为 1000，可配置范围为 1-10000。
 - 页面与提案落盘前扫描常见密钥形状（API key、AWS、GitHub token、私钥等），命中即拒绝写入。
+- 会话草稿默认关闭；启用后只采集来源为真实用户或模型的消息，不记录插件注入上下文。
 - `readonly: true` 时只注册只读工具，agent 无法创建或应用提案。
 
 ## 配置
@@ -211,6 +212,7 @@ status: current
     directory: .dsh/wiki
     maxPages: 1000
     readonly: false
+    captureDrafts: false
     autoDraft: false
     draftIdleMs: 900000
     draftIntervalMs: 600000
@@ -223,7 +225,8 @@ status: current
 | `directory` | `.dsh/wiki` | 工作区内的 Wiki 相对目录，不能指向工作区外部 |
 | `maxPages` | `1000` | 单个工作区允许的最大正式页面数，范围 1-10000 |
 | `readonly` | `false` | 为 `true` 时 agent 只能读取 Wiki（不注册 propose/import/apply 工具） |
-| `autoDraft` | `false` | 为 `true` 时把 `notes.md` 草稿交给 Agent 自身模型抽取为待审提案 |
+| `captureDrafts` | `false` | 显式允许把脱敏后的真实用户/模型回合写入 `notes.md`；`autoDraft: true` 会自动启用采集 |
+| `autoDraft` | `false` | 为 `true` 时采集会话草稿，并在空闲后交给 Agent 自身模型分批抽取为待审提案 |
 | `draftIdleMs` | `900000` | 距最近一次会话活动至少空闲这么久才允许整合（不打扰进行中的工作） |
 | `draftIntervalMs` | `600000` | 同一工作区两次自动沉淀的最小间隔（10 分钟） |
 | `draftTimeoutMs` | `60000` | 单次模型抽取调用的超时 |
@@ -239,7 +242,7 @@ status: current
 - 插件检测来源变化并支持"对已有页面提出更新提案"，但不会自动改写结论——改写内容由 Agent 起草、人审后生效。
 - 页面必须由 Web 用户显式保存，或由用户批准 Agent 提案后进入正式知识库。
 - 会话记忆摘要只在会话开始时注入；会话中途 Wiki 变化不会热更新摘要（Wiki 工具本身始终是活数据）。
-- 自动沉淀（`autoDraft`）默认关闭；开启后由 Agent 自身模型抽取，抽取内容始终先成为待审提案，绝不直接进入正式页面。
+- 会话草稿与自动沉淀默认关闭；开启后由 Agent 自身模型抽取，抽取内容始终先成为待审提案，绝不直接进入正式页面。
 
 这些限制是有意的：项目知识应该可见、可审查，并由人决定何时成为长期事实。
 

@@ -220,6 +220,7 @@ function proposalFromJson(value: unknown, filename: string): WikiProposal {
 
 function historyEntryOf(page: WikiPage): WikiHistoryEntry {
   return {
+    id: page.id,
     revision: page.revision,
     slug: page.slug,
     title: page.title,
@@ -274,8 +275,8 @@ function lexicalHits(pages: readonly WikiPage[], query: string, limit: number): 
     })
     .filter(item => terms.length === 0 || item.score > 0)
     .sort((left, right) =>
-      right.score - left.score
-      || staleRank(left.page.status) - staleRank(right.page.status)
+      staleRank(left.page.status) - staleRank(right.page.status)
+      || right.score - left.score
       || right.page.updatedAt.localeCompare(left.page.updatedAt))
     .slice(0, limit)
     .map(({ page }) => ({
@@ -459,8 +460,7 @@ export class WikiStore {
           FROM wiki_fts
           WHERE wiki_fts MATCH ?
           ORDER BY bm25(wiki_fts, 0, 0, 10, 6, 3, 1)
-          LIMIT ?
-        `).all(match, boundedLimit) as Array<{ id: string; snippet: string }>
+        `).all(match) as Array<{ id: string; snippet: string }>
         const byId = new Map(pages.map(page => [page.id, page]))
         const hits = rows.flatMap((row) => {
           const page = byId.get(row.id)
@@ -475,7 +475,7 @@ export class WikiStore {
             snippet: row.snippet || page.summary,
           }]
         })
-        return demoteStale(hits)
+        return demoteStale(hits).slice(0, boundedLimit)
       } finally {
         db.close()
       }
@@ -574,7 +574,7 @@ export class WikiStore {
   private async archiveVersion(page: WikiPage): Promise<void> {
     await this.ensureLayout()
     await this.atomicWrite(
-      path.join(this.historyDirectory, `${page.slug}-r${page.revision}.md`),
+      path.join(this.historyDirectory, `${page.id}-r${page.revision}.md`),
       serializePage(page),
     )
   }
@@ -582,20 +582,20 @@ export class WikiStore {
   /** List archived revisions for a page, newest first. Works for deleted pages via slug. */
   async listHistory(idOrSlug: string): Promise<WikiHistoryEntry[]> {
     await this.ensureLayout()
-    let slug: string
-    try {
-      slug = (await this.readPage(idOrSlug)).slug
-    } catch {
-      slug = idOrSlug.trim().toLowerCase()
-    }
-    const prefix = `${slug}-r`
+    const key = idOrSlug.trim()
+    const current = (await this.listPages()).find(page => page.id === key || page.slug === key.toLowerCase())
+    const targetId = current?.id ?? (key.startsWith('wiki_') ? key : undefined)
+    const targetSlug = current === undefined && targetId === undefined ? key.toLowerCase() : undefined
     const names = (await readdir(this.historyDirectory))
-      .filter(name => name.startsWith(prefix) && name.endsWith('.md'))
-    const entries = await Promise.all(names.map(async (name) => {
-      const page = parsePage(await readFile(path.join(this.historyDirectory, name), 'utf8'), name)
-      return historyEntryOf(page)
-    }))
-    return entries.sort((left, right) => right.revision - left.revision)
+      .filter(name => name.endsWith('.md'))
+    const archived = await Promise.all(names.map(async name => parsePage(
+      await readFile(path.join(this.historyDirectory, name), 'utf8'),
+      name,
+    )))
+    return archived
+      .filter(page => targetId === undefined ? page.slug === targetSlug : page.id === targetId)
+      .map(historyEntryOf)
+      .sort((left, right) => right.revision - left.revision || right.updatedAt.localeCompare(left.updatedAt))
   }
 
   /** Read one archived revision of a page. */
@@ -687,9 +687,20 @@ export class WikiStore {
       const tags = Array.isArray(raw.tags) && raw.tags.every(tag => typeof tag === 'string')
         ? raw.tags as string[]
         : undefined
-      const sourcePaths = Array.isArray(raw.sourcePaths) && raw.sourcePaths.every(item => typeof item === 'string')
-        ? raw.sourcePaths as string[]
-        : undefined
+      const directSourcePaths = raw.sourcePaths ?? raw.source_paths
+      let sourcePaths: string[] | undefined
+      if (Array.isArray(directSourcePaths) && directSourcePaths.every(item => typeof item === 'string')) {
+        sourcePaths = directSourcePaths as string[]
+      } else if (Array.isArray(raw.sources)) {
+        const exportedPaths = raw.sources.map((source) => {
+          if (typeof source !== 'object' || source === null || Array.isArray(source)) return undefined
+          const sourcePath = (source as Record<string, unknown>).path
+          return typeof sourcePath === 'string' ? sourcePath : undefined
+        })
+        if (exportedPaths.every((sourcePath): sourcePath is string => sourcePath !== undefined)) {
+          sourcePaths = exportedPaths
+        }
+      }
       await this.createProposal({
         title,
         ...(summary === undefined ? {} : { summary }),

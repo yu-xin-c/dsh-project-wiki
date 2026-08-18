@@ -31,7 +31,7 @@ interface WikiMemoryHost {
  *
  * Returns undefined when the Wiki has no accepted pages, so nothing is
  * injected. The body is bounded to `budget` UTF-8 bytes by shrinking the
- * ranked page list; overview, stale, and proposal sections always survive.
+ * ranked page list and, when necessary, truncating the final reminder.
  */
 export declare function composeWikiSummary(snapshot: WikiSnapshot, budget?: number): string | undefined;
 /**

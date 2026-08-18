@@ -113,3 +113,19 @@ test('stays within the UTF-8 byte budget even with many pages', () => {
   assert.ok(new TextEncoder().encode(text).length <= SUMMARY_BUDGET_BYTES, 'summary must respect the byte budget')
   assert.match(text, /200 pages/)
 })
+
+test('bounds large stale and proposal title sections, not only the top-page list', () => {
+  const pages = Array.from({ length: 100 }, (_, index) => page({
+    id: `stale-${index}`,
+    title: `Very long stale page ${index} ${'x'.repeat(80)}`,
+    status: 'stale',
+    staleSources: ['src/changed.ts'],
+  }))
+  const proposals = Array.from({ length: 100 }, (_, index) => proposal(
+    `Very long proposal ${index} ${'y'.repeat(80)}`,
+  ))
+  const text = composeWikiSummary(snapshot(pages, proposals), SUMMARY_BUDGET_BYTES)!
+  assert.ok(new TextEncoder().encode(text).length <= SUMMARY_BUDGET_BYTES)
+  assert.match(text, /<\/system-reminder>$/)
+  assert.match(text, /\(\+95 more\)/)
+})

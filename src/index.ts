@@ -17,6 +17,8 @@ export interface Config {
   readonly maxPages?: number
   /** When true, agents can only read the Wiki; propose/import/apply tools are not installed. */
   readonly readonly?: boolean
+  /** Persist redacted user/model turn notes for later review or consolidation. */
+  readonly captureDrafts?: boolean
   /** When true, session notes are consolidated into review proposals by the agent's own model. */
   readonly autoDraft?: boolean
   /** Min idle time after the last turn before auto-draft consolidation may run. */
@@ -33,6 +35,7 @@ export const Config = z.object({
   directory: z.string().default('.dsh/wiki'),
   maxPages: z.number().step(1).min(1).max(10_000).default(1000),
   readonly: z.boolean().default(false),
+  captureDrafts: z.boolean().default(false),
   autoDraft: z.boolean().default(false),
   draftIdleMs: z.number().step(1).min(60_000).max(24 * 60 * 60 * 1000).default(15 * 60 * 1000),
   draftIntervalMs: z.number().step(1).min(60_000).max(24 * 60 * 60 * 1000).default(10 * 60 * 1000),
@@ -83,8 +86,9 @@ export function apply(ctx: Context, rawConfig: Config): void {
     })
     const removeRpc = registerWikiRpc(ctx, service)
     const stopMemorySummary = installWikiMemorySummary(ctx, service)
-    // Raw session-memory capture is always on; consolidation is gated by config.
-    const stopDraftCollector = installDraftCollector(ctx, service)
+    const stopDraftCollector = config.captureDrafts || config.autoDraft
+      ? installDraftCollector(ctx, service)
+      : () => {}
     const autoDraftOptions: AutoDraftOptions = {
       enabled: config.autoDraft,
       idleMs: config.draftIdleMs,

@@ -93,7 +93,13 @@ test('archives overwritten and deleted versions into history, readable via slug'
     // History of a deleted page remains readable through its slug.
     const afterDelete = await store.listHistory('boundary')
     assert.deepEqual(afterDelete.map(entry => entry.revision), [2, 1])
-    assert.equal((await readFile(path.join(root, '.dsh/wiki/history/boundary-r1.md'), 'utf8')).includes('v1'), true)
+    assert.equal((await readFile(path.join(root, `.dsh/wiki/history/${first.id}-r1.md`), 'utf8')).includes('v1'), true)
+
+    const replacement = await store.savePage({ title: 'Boundary', body: 'replacement-v1' }, actor)
+    await store.savePage({ id: replacement.id, title: 'Boundary', body: 'replacement-v2' }, actor)
+    const replacementHistory = await store.listHistory('boundary')
+    assert.deepEqual(replacementHistory.map(entry => [entry.id, entry.body]), [[replacement.id, 'replacement-v1']])
+    assert.deepEqual((await store.listHistory(first.id)).map(entry => entry.body), ['v2', 'v1'])
   })
 })
 
@@ -131,8 +137,9 @@ test('health report surfaces orphans, aging proposals, staleness, and unresolved
 })
 
 test('export bundles the wiki and import recreates pages as review proposals', async () => {
-  await fixture(async (_root, store) => {
-    await store.savePage({ title: 'Shared knowledge', body: '[[related]]' }, actor)
+  await fixture(async (root, store) => {
+    await writeFile(path.join(root, 'source.ts'), 'exported source\n')
+    await store.savePage({ title: 'Shared knowledge', body: '[[related]]', sourcePaths: ['source.ts'] }, actor)
     await store.savePage({ title: 'Shared convention', kind: 'conventions', body: 'Always test.' }, actor)
 
     const bundle = await store.exportWiki()
@@ -145,6 +152,7 @@ test('export bundles the wiki and import recreates pages as review proposals', a
     const proposals = await store.listProposals()
     assert.equal(proposals.length, 2)
     assert.deepEqual(proposals.map(proposal => proposal.kind).sort(), ['conventions', 'knowledge'])
+    assert.deepEqual(proposals.find(proposal => proposal.title === 'Shared knowledge')?.sourcePaths, ['source.ts'])
 
     // Importing invalid records is skipped, and secrets are still rejected.
     const skipped = await store.importWiki({ pages: [{ title: '', body: 'no title' }] }, actor)
@@ -164,7 +172,9 @@ test('search sinks stale pages below fresh ones while keeping relevance order', 
     await store.scanStale(true)
     assert.equal((await store.readPage(stalePage.id)).status, 'stale')
 
-    await store.savePage({ title: 'Fresh boundary', body: 'The fresh boundary rule.' }, actor)
+    await store.savePage({ title: 'Fresh note', body: 'boundary' }, actor)
+    const firstHit = await store.search('boundary', 1)
+    assert.equal(firstHit[0]?.title, 'Fresh note', 'fresh results must win before the SQL limit is applied')
     const hits = await store.search('boundary', 10)
     assert.ok(hits.length >= 2)
     const staleIndex = hits.findIndex(hit => hit.id === stalePage.id)

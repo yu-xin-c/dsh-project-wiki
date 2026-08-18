@@ -118,18 +118,60 @@ function asRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-/** Frame notes as bounded JSON-ish text, keeping the most recent entries within budget. */
-export function frameNotes(entries: readonly WikiNoteEntry[], maxBytes = 32_000): string {
-  const parts = entries.map(entry => `--- ${entry.time} · session ${entry.sessionId} ---\n${entry.text}`)
-  let total = 0
-  const kept: string[] = []
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const bytes = Buffer.byteLength(parts[index]!, 'utf8')
-    if (total + bytes > maxBytes && kept.length > 0) break
-    total += bytes
-    kept.unshift(parts[index]!)
+interface FramedNoteBatch {
+  readonly text: string
+  readonly entries: readonly WikiNoteEntry[]
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  let bytes = 0
+  let result = ''
+  for (const character of text) {
+    const next = Buffer.byteLength(character, 'utf8')
+    if (bytes + next > maxBytes) break
+    bytes += next
+    result += character
   }
-  return `Raw session notes:\n${kept.join('\n\n')}`
+  return result
+}
+
+function truncateNotePart(text: string, maxBytes: number): string {
+  const marker = '\n[truncated to auto-draft input budget]'
+  const markerBytes = Buffer.byteLength(marker, 'utf8')
+  if (maxBytes <= markerBytes) return truncateUtf8(text, maxBytes)
+  return `${truncateUtf8(text, maxBytes - markerBytes).trimEnd()}${marker}`
+}
+
+/** Frame the oldest contiguous entries so a monotonic cursor never skips backlog. */
+function frameNoteBatch(entries: readonly WikiNoteEntry[], maxBytes = 32_000): FramedNoteBatch {
+  const parts = entries.map(entry => `--- ${entry.time} · session ${entry.sessionId} ---\n${entry.text}`)
+  const prefix = 'Raw session notes:\n'
+  if (maxBytes <= Buffer.byteLength(prefix, 'utf8')) {
+    throw new RangeError('auto-draft input budget is too small for the notes envelope')
+  }
+  let total = Buffer.byteLength(prefix, 'utf8')
+  const kept: string[] = []
+  const selected: WikiNoteEntry[] = []
+  for (let index = 0; index < parts.length; index += 1) {
+    const bytes = Buffer.byteLength(parts[index]!, 'utf8')
+    const separatorBytes = kept.length === 0 ? 0 : 2
+    if (total + separatorBytes + bytes > maxBytes) {
+      if (kept.length > 0) break
+      kept.push(truncateNotePart(parts[index]!, maxBytes - total))
+      selected.push(entries[index]!)
+      break
+    }
+    total += separatorBytes + bytes
+    kept.push(parts[index]!)
+    selected.push(entries[index]!)
+  }
+  return { text: `${prefix}${kept.join('\n\n')}`, entries: selected }
+}
+
+/** Frame notes for diagnostics and tests using the same oldest-first batching policy. */
+export function frameNotes(entries: readonly WikiNoteEntry[], maxBytes = 32_000): string {
+  return frameNoteBatch(entries, maxBytes).text
 }
 
 /** Parse and validate the model's strict-JSON extraction output. */
@@ -234,17 +276,17 @@ export async function runConsolidation(
   options: AutoDraftOptions & { readonly sessionId: string; readonly signal?: AbortSignal },
   turn: TurnContext,
   existingRefs: readonly ExistingPageRef[] = [],
-): Promise<{ created: number }> {
+): Promise<{ created: number; remaining: number }> {
   const unconsumed = entries.filter(entry => (cursor[entry.sessionId] ?? 0) < entry.seq)
-  if (unconsumed.length === 0) return { created: 0 }
+  if (unconsumed.length === 0) return { created: 0, remaining: 0 }
   const route = routeFor(turn, options)
-  if (route === undefined) return { created: 0 }
+  if (route === undefined) return { created: 0, remaining: unconsumed.length }
 
-  const framed = frameNotes(unconsumed, options.maxInputBytes)
+  const batch = frameNoteBatch(unconsumed, options.maxInputBytes)
   const output = await callLlm(deps.llm, deps.createAssembler, {
     ...(route.provider === undefined ? {} : { provider: route.provider }),
     ...(route.model === undefined ? {} : { model: route.model }),
-    messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: framed }] }],
+    messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: batch.text }] }],
     system: extractionSystem(existingRefs),
     maxTokens: options.maxOutputTokens,
     sessionId: options.sessionId,
@@ -260,13 +302,13 @@ export async function runConsolidation(
   for (const input of proposals) {
     await deps.createProposal(input)
   }
-  // The notes were considered; advance the durable cursor past them.
+  // Advance only over the contiguous oldest batch actually sent to the model.
   const next: Record<string, number> = { ...cursor }
-  for (const entry of unconsumed) {
+  for (const entry of batch.entries) {
     next[entry.sessionId] = Math.max(next[entry.sessionId] ?? 0, entry.seq)
   }
   await deps.writeCursor(next)
-  return { created: proposals.length }
+  return { created: proposals.length, remaining: unconsumed.length - batch.entries.length }
 }
 
 /** Consolidate on a per-workspace idle + cooldown policy after each root-agent turn. */
@@ -281,49 +323,98 @@ export function installAutoDraft(
   const lastRunAt = new Map<string, number>()
   const lastActivityAt = new Map<string, number>()
   const backoff = new Map<string, { until: number; attempt: number }>()
+  const latestTurns = new Map<string, TurnContext>()
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const running = new Set<string>()
+  let stopped = false
 
-  return installTurnWatcher(ctx, async (turn) => {
+  const schedule = (cwd: string): void => {
+    const previous = timers.get(cwd)
+    if (previous !== undefined) clearTimeout(previous)
+    if (stopped || !options.enabled || !latestTurns.has(cwd)) return
+    const retryAt = backoff.get(cwd)?.until ?? 0
+    const readyAt = Math.max(
+      (lastActivityAt.get(cwd) ?? Date.now()) + options.idleMs,
+      (lastRunAt.get(cwd) ?? 0) + options.minIntervalMs,
+      retryAt,
+    )
+    const timer = setTimeout(() => {
+      timers.delete(cwd)
+      void consolidate(cwd)
+    }, Math.max(0, readyAt - Date.now()))
+    ;(timer as NodeJS.Timeout).unref?.()
+    timers.set(cwd, timer)
+  }
+
+  const consolidate = async (cwd: string): Promise<void> => {
+    const turn = latestTurns.get(cwd)
+    if (stopped || turn === undefined) return
     const now = Date.now()
-    // Every turn refreshes activity, so an actively working session never consolidates.
-    lastActivityAt.set(turn.cwd, now)
-    if (!options.enabled) return
     if (!shouldConsolidate({
       now,
-      lastActivityAt: lastActivityAt.get(turn.cwd) ?? 0,
-      lastRunAt: lastRunAt.get(turn.cwd) ?? 0,
+      lastActivityAt: lastActivityAt.get(cwd) ?? 0,
+      lastRunAt: lastRunAt.get(cwd) ?? 0,
       idleMs: options.idleMs,
       minIntervalMs: options.minIntervalMs,
-    })) return
-    const activeBackoff = backoff.get(turn.cwd)
-    if (activeBackoff !== undefined && now < activeBackoff.until) return
-    lastRunAt.set(turn.cwd, now)
-    const [cursor, entries, pages] = await Promise.all([
-      service.readDraftCursor(turn.cwd),
-      service.readNotes(turn.cwd),
-      service.listPageRefs(turn.cwd),
-    ])
+    })) {
+      schedule(cwd)
+      return
+    }
+    const activeBackoff = backoff.get(cwd)
+    if (activeBackoff !== undefined && now < activeBackoff.until) {
+      schedule(cwd)
+      return
+    }
+    if (running.has(cwd)) {
+      schedule(cwd)
+      return
+    }
+    running.add(cwd)
+    lastRunAt.set(cwd, now)
     try {
+      const [cursor, entries, pages] = await Promise.all([
+        service.readDraftCursor(cwd),
+        service.readNotes(cwd),
+        service.listPageRefs(cwd),
+      ])
       const result = await runConsolidation({
         llm: ctx.llm,
         createAssembler,
-        createProposal: async (input) => { await service.draftProposals(turn.cwd, { kind: 'agent', sessionId: turn.sessionId }, [input]) },
-        writeCursor: cursorValue => service.writeDraftCursor(turn.cwd, cursorValue),
+        createProposal: async (input) => { await service.draftProposals(cwd, { kind: 'agent', sessionId: turn.sessionId }, [input]) },
+        writeCursor: cursorValue => service.writeDraftCursor(cwd, cursorValue),
       }, entries, cursor, { ...options, sessionId: turn.sessionId }, turn, pages)
-      backoff.delete(turn.cwd)
+      backoff.delete(cwd)
       if (result.created > 0) {
         ctx.logger.warn(`dsh-project-wiki: auto-drafted ${result.created} knowledge proposal(s) for review`)
       }
+      if (result.remaining > 0) schedule(cwd)
     } catch (error) {
       // Leave the cursor untouched so the notes are retried on the next interval.
       if (isBackoffError(error)) {
-        const current = backoff.get(turn.cwd)
+        const current = backoff.get(cwd)
         const attempt = (current?.attempt ?? 0) + 1
         const delay = nextBackoffMs(attempt, BACKOFF_BASE_MS, BACKOFF_CAP_MS)
-        backoff.set(turn.cwd, { until: now + delay, attempt })
+        backoff.set(cwd, { until: Date.now() + delay, attempt })
         ctx.logger.warn(`dsh-project-wiki: auto-draft backed off for ${delay}ms (${String(error)})`)
       } else {
         ctx.logger.warn(`dsh-project-wiki: auto-draft consolidation failed (will retry): ${String(error)}`)
       }
+      schedule(cwd)
+    } finally {
+      running.delete(cwd)
     }
+  }
+
+  const stopWatcher = installTurnWatcher(ctx, async (turn) => {
+    latestTurns.set(turn.cwd, turn)
+    lastActivityAt.set(turn.cwd, Date.now())
+    if (options.enabled) schedule(turn.cwd)
   })
+
+  return () => {
+    stopped = true
+    stopWatcher()
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
+  }
 }

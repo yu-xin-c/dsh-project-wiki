@@ -63,7 +63,18 @@ export function collectTurnMessages(events: readonly unknown[], sinceSeq: number
     const event = raw as { readonly type?: unknown; readonly seq?: unknown; readonly data?: unknown }
     if (typeof event.seq !== 'number' || event.seq <= sinceSeq) continue
     if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
-    const text = messageText(event.data).trim()
+    if (typeof event.data !== 'object' || event.data === null) continue
+    const message = event.type === 'assistant/message'
+      ? (event.data as { readonly message?: unknown }).message
+      : event.data
+    if (typeof message !== 'object' || message === null) continue
+    const source = (message as { readonly source?: unknown }).source
+    const sourceKind = typeof source === 'object' && source !== null
+      ? (source as { readonly kind?: unknown }).kind
+      : undefined
+    if (event.type === 'user/message' && sourceKind !== 'user') continue
+    if (event.type === 'assistant/message' && sourceKind !== 'model') continue
+    const text = messageText(message).trim()
     if (text === '') continue
     out.push({ role: event.type === 'user/message' ? 'user' : 'assistant', text })
   }
@@ -125,8 +136,10 @@ export function installDraftCollector(ctx: TurnWatcherHost, service: WikiService
   return installTurnWatcher(ctx, async (turn) => {
     const session = turn.session as SessionLike
     const messages = collectTurnMessages(session.events ?? [], turn.sinceSeq)
-    turn.markConsumed()
-    if (messages.length === 0) return
+    if (messages.length === 0) {
+      turn.markConsumed()
+      return
+    }
 
     const blocks: string[] = []
     let total = 0
@@ -137,7 +150,10 @@ export function installDraftCollector(ctx: TurnWatcherHost, service: WikiService
       if (total > MAX_TURN_CHARS) break
       blocks.push(`${message.role}: ${text}`)
     }
-    if (blocks.length === 0) return
+    if (blocks.length === 0) {
+      turn.markConsumed()
+      return
+    }
 
     const entry: WikiNoteEntry = {
       sessionId: turn.sessionId,
@@ -146,5 +162,6 @@ export function installDraftCollector(ctx: TurnWatcherHost, service: WikiService
       text: blocks.join('\n\n'),
     }
     await service.appendNote(turn.cwd, entry)
+    turn.markConsumed()
   })
 }

@@ -7,17 +7,19 @@ import {
   extractProposalJson,
   extractionSystem,
   frameNotes,
+  installAutoDraft,
   isBackoffError,
   nextBackoffMs,
   runConsolidation,
   shouldConsolidate,
   type ConsolidationDeps,
 } from '../src/auto-draft.ts'
-import { collectTurnMessages, messageText } from '../src/drafts.ts'
+import { collectTurnMessages, installDraftCollector, messageText } from '../src/drafts.ts'
 import type { AssemblerLike } from '../src/llm-assembler.ts'
 import { redactSecrets } from '../src/secrets.ts'
 import type { TurnContext } from '../src/drafts.ts'
 import type { WikiNoteEntry } from '../src/types.ts'
+import type { WikiService } from '../src/service.ts'
 import { WikiStore } from '../src/wiki-store.ts'
 
 const actor = { kind: 'web' as const, sessionId: 'session-test' }
@@ -77,6 +79,20 @@ function fakeAssembler(): AssemblerLike {
   }
 }
 
+async function withTimeout<T>(promise: Promise<T>, message: string, timeoutMs = 500): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 test('redactSecrets replaces secret shapes and leaves plain prose alone', () => {
   assert.equal(redactSecrets('key sk-abcdefghijklmnopqrstuvwxyz123456 here'), 'key [redacted:api-key] here')
   assert.equal(redactSecrets('aws AKIAIOSFODNN7EXAMPLE token'), 'aws [redacted:aws-access-key] token')
@@ -92,17 +108,72 @@ test('messageText extracts text blocks and ignores other content', () => {
 
 test('collectTurnMessages picks user/assistant text after a seq and skips tool events', () => {
   const events = [
-    { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: 'hello' }] } },
+    { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] } },
     { type: 'tool/call', seq: 2, data: { name: 'bash' } },
     { type: 'tool/result', seq: 3, data: { content: [] } },
-    { type: 'assistant/message', seq: 4, data: { content: [{ type: 'text', text: 'done' }] } },
+    { type: 'user/message', seq: 4, data: { source: { kind: 'plugin', plugin: 'context' }, content: [{ type: 'text', text: 'injected' }] } },
+    { type: 'assistant/message', seq: 5, data: { turn: 1, step: 1, message: { source: { kind: 'model', provider: 'test', model: 'test' }, content: [{ type: 'text', text: 'done' }] } } },
   ]
   assert.deepEqual(collectTurnMessages(events, 0), [
     { role: 'user', text: 'hello' },
     { role: 'assistant', text: 'done' },
   ])
-  assert.deepEqual(collectTurnMessages(events, 4), [])
+  assert.deepEqual(collectTurnMessages(events, 5), [])
   assert.deepEqual(collectTurnMessages(events, 3), [{ role: 'assistant', text: 'done' }])
+})
+
+test('draft collector retries an unpersisted turn before marking it consumed', async () => {
+  const listeners = new Map<string, Array<(...args: any[]) => any>>()
+  const events: any[] = [
+    { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'first question' }] } },
+    { type: 'assistant/message', seq: 2, data: { message: { source: { kind: 'model' }, content: [{ type: 'text', text: 'first answer' }] } } },
+  ]
+  const session = { header: { cwd: '/workspace' }, events }
+  const agent = { id: 'session-1', session }
+  const attempts: WikiNoteEntry[] = []
+  let resolveFirst!: () => void
+  let resolveSecond!: () => void
+  const firstAttempt = new Promise<void>((resolve) => { resolveFirst = resolve })
+  const secondAttempt = new Promise<void>((resolve) => { resolveSecond = resolve })
+  const ctx = {
+    agents: { roots: () => [agent] },
+    logger: { warn: () => {} },
+    on(name: string, listener: (...args: any[]) => any) {
+      const group = listeners.get(name) ?? []
+      group.push(listener)
+      listeners.set(name, group)
+      return () => {}
+    },
+  }
+  const service = {
+    async appendNote(_cwd: string, entry: WikiNoteEntry) {
+      attempts.push(entry)
+      if (attempts.length === 1) {
+        resolveFirst()
+        throw new Error('disk unavailable')
+      }
+      resolveSecond()
+    },
+  } as unknown as WikiService
+  const stop = installDraftCollector(ctx, service)
+  try {
+    await listeners.get('agent/pre-step')![0]!({ agent }, async () => ({ kind: 'enter', messages: [] }))
+    listeners.get('session/event')![0]!(session, { type: 'turn/end', seq: 3, time: Date.now() })
+    await withTimeout(firstAttempt, 'first draft append did not run')
+
+    events.push(
+      { type: 'user/message', seq: 4, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'second question' }] } },
+      { type: 'assistant/message', seq: 5, data: { message: { source: { kind: 'model' }, content: [{ type: 'text', text: 'second answer' }] } } },
+    )
+    listeners.get('session/event')![0]!(session, { type: 'turn/end', seq: 6, time: Date.now() })
+    await withTimeout(secondAttempt, 'draft append was not retried')
+
+    assert.equal(attempts.length, 2)
+    assert.match(attempts[1]!.text, /first question/)
+    assert.match(attempts[1]!.text, /second answer/)
+  } finally {
+    stop()
+  }
 })
 
 test('notes file round-trips appended blocks in order', async () => {
@@ -130,12 +201,91 @@ test('draft cursor persists per-session consumption across store instances', asy
   })
 })
 
-test('frameNotes keeps the most recent entries within the byte budget', () => {
+test('frameNotes keeps the oldest contiguous entries within the byte budget', () => {
   const entries = notes([{ text: 'a'.repeat(500) }, { text: 'b'.repeat(500) }, { text: 'c'.repeat(500) }])
   const framed = frameNotes(entries, 1200)
-  assert.ok(framed.includes('c'.repeat(500)))
+  assert.ok(framed.includes('a'.repeat(500)))
   assert.ok(framed.includes('b'.repeat(500)))
-  assert.ok(!framed.includes('a'.repeat(500)), 'oldest entry is dropped when over budget')
+  assert.ok(!framed.includes('c'.repeat(500)), 'newer backlog remains for the next batch')
+})
+
+test('frameNotes strictly bounds an oversized first entry by UTF-8 bytes', () => {
+  const framed = frameNotes(notes([{ text: '记忆'.repeat(1000) }]), 1000)
+  assert.ok(Buffer.byteLength(framed, 'utf8') <= 1000)
+  assert.match(framed, /\[truncated to auto-draft input budget\]$/)
+})
+
+test('runConsolidation advances only through notes actually sent to the model', async () => {
+  let prompt = ''
+  const cursor: Record<string, number> = {}
+  const deps: ConsolidationDeps = {
+    llm: {
+      async *stream(options) {
+        prompt = (options.messages[0] as any).content[0].text
+        const output = JSON.stringify({ proposals: [{ title: 'Batch', body: 'Processed.' }] })
+        yield { type: 'text-delta', index: 0, text: output }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+    createAssembler: fakeAssembler,
+    createProposal: async () => {},
+    writeCursor: async next => { Object.assign(cursor, next) },
+  }
+  const result = await runConsolidation(deps, notes([
+    { seq: 1, text: `old-a-${'a'.repeat(500)}` },
+    { seq: 2, text: `old-b-${'b'.repeat(500)}` },
+    { seq: 3, text: `new-c-${'c'.repeat(500)}` },
+  ]), cursor, { enabled: true, idleMs: 0, minIntervalMs: 0, timeoutMs: 1000, maxProposals: 3, maxOutputTokens: 1000, maxInputBytes: 1200, sessionId: 'session-1' }, turn())
+
+  assert.match(prompt, /old-a-/)
+  assert.match(prompt, /old-b-/)
+  assert.doesNotMatch(prompt, /new-c-/)
+  assert.equal(cursor['session-1'], 2)
+  assert.equal(result.remaining, 1)
+})
+
+test('installAutoDraft runs after the workspace becomes idle', async () => {
+  const listeners = new Map<string, Array<(...args: any[]) => any>>()
+  const session = { header: { cwd: '/workspace' }, events: [], requestContext: () => ({ provider: 'p', model: 'm' }) }
+  const agent = { id: 'session-1', session }
+  let reads = 0
+  let resolveRead!: () => void
+  const read = new Promise<void>((resolve) => { resolveRead = resolve })
+  const ctx = {
+    agents: { roots: () => [agent] },
+    logger: { warn: () => {} },
+    llm: fakeLlm('{"proposals":[]}'),
+    on(name: string, listener: (...args: any[]) => any) {
+      const group = listeners.get(name) ?? []
+      group.push(listener)
+      listeners.set(name, group)
+      return () => {}
+    },
+  }
+  const service = {
+    async readDraftCursor() { reads += 1; resolveRead(); return {} },
+    async readNotes() { return [] },
+    async listPageRefs() { return [] },
+    async draftProposals() { return 0 },
+    async writeDraftCursor() {},
+  } as unknown as WikiService
+  const stop = installAutoDraft(ctx, service, {
+    enabled: true,
+    idleMs: 10,
+    minIntervalMs: 0,
+    timeoutMs: 100,
+    maxProposals: 1,
+    maxOutputTokens: 100,
+    maxInputBytes: 1000,
+  }, fakeAssembler)
+  try {
+    await listeners.get('agent/pre-step')![0]!({ agent }, async () => ({ kind: 'enter', messages: [] }))
+    listeners.get('session/event')![0]!(session, { type: 'turn/end', seq: 1, time: Date.now() })
+    await withTimeout(read, 'auto-draft idle timer did not fire')
+    assert.equal(reads, 1)
+  } finally {
+    stop()
+  }
 })
 
 test('extractProposalJson parses fenced and bare JSON and validates fields', () => {

@@ -186,7 +186,7 @@ export function registerWikiTools(service: WikiService, agent: ToolAgent, option
         name: 'wiki_import',
         description: 'Import accepted pages from a wiki_export bundle as review proposals. Nothing is accepted automatically; every imported page becomes a proposal a human must approve.',
         parameters: {
-          pages: { type: 'array', items: { type: 'object' }, description: 'Pages array from a wiki_export bundle (fields: title, summary, tags, kind, body, source_paths).' },
+          pages: { type: 'array', items: { type: 'object' }, description: 'The pages array returned by wiki_export. Exported sources[].path values are validated and preserved as proposal source paths.' },
         },
         output: JSON_OUTPUT,
         async execute(args: ImportArgs, exec: ToolRunContext) {

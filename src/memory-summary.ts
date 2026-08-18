@@ -46,6 +46,38 @@ function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length
 }
 
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (utf8Bytes(text) <= maxBytes) return text
+  let bytes = 0
+  let result = ''
+  for (const character of text) {
+    const next = utf8Bytes(character)
+    if (bytes + next > maxBytes) break
+    bytes += next
+    result += character
+  }
+  return result
+}
+
+function enforceReminderBudget(text: string, budget: number): string {
+  if (utf8Bytes(text) <= budget) return text
+  const opening = '<system-reminder>\n'
+  const closing = '\n</system-reminder>'
+  const marker = '\n…'
+  const available = budget - utf8Bytes(opening) - utf8Bytes(marker) - utf8Bytes(closing)
+  if (available <= 0) return truncateUtf8(text, budget)
+  const body = text.startsWith(opening) && text.endsWith(closing)
+    ? text.slice(opening.length, -closing.length)
+    : text
+  return `${opening}${truncateUtf8(body, available).trimEnd()}${marker}${closing}`
+}
+
+function titleList(titles: readonly string[], limit = 5): string {
+  const visible = titles.slice(0, limit).join(', ')
+  const remaining = titles.length - Math.min(titles.length, limit)
+  return remaining === 0 ? visible : `${visible} (+${remaining} more)`
+}
+
 function isWikiSummarySource(source: unknown): boolean {
   if (typeof source !== 'object' || source === null) return false
   const record = source as { readonly kind?: unknown; readonly plugin?: unknown }
@@ -64,7 +96,7 @@ function hasWikiSummary(messages: readonly unknown[]): boolean {
  *
  * Returns undefined when the Wiki has no accepted pages, so nothing is
  * injected. The body is bounded to `budget` UTF-8 bytes by shrinking the
- * ranked page list; overview, stale, and proposal sections always survive.
+ * ranked page list and, when necessary, truncating the final reminder.
  */
 export function composeWikiSummary(snapshot: WikiSnapshot, budget = SUMMARY_BUDGET_BYTES): string | undefined {
   const pages = snapshot.pages
@@ -107,10 +139,10 @@ export function composeWikiSummary(snapshot: WikiSnapshot, budget = SUMMARY_BUDG
         `• ${page.slug} — ${page.title} · ${page.status === 'stale' ? 'STALE' : 'current'}${page.kind === 'conventions' ? ' · conventions' : ''}`),
     ]
     if (stale.length > 0) {
-      parts.push('', `Stale pages (source files changed, re-check before trusting): ${stale.map(page => page.title).join(', ')}`)
+      parts.push('', `Stale pages (source files changed, re-check before trusting): ${titleList(stale.map(page => page.title))}`)
     }
     if (proposals.length > 0) {
-      parts.push('', `Proposals awaiting human approval: ${proposals.map(proposal => `"${proposal.title}"`).join(', ')}`)
+      parts.push('', `Proposals awaiting human approval: ${titleList(proposals.map(proposal => `"${proposal.title}"`))}`)
     }
     parts.push('', 'Read pages with wiki_read <id|slug>; search with wiki_search. Record new knowledge with wiki_propose — it stays a proposal until approved in the Wiki tab.')
     return `<system-reminder>\n${parts.join('\n')}\n</system-reminder>`
@@ -122,7 +154,7 @@ export function composeWikiSummary(snapshot: WikiSnapshot, budget = SUMMARY_BUDG
     topCount = Math.floor(topCount / 2)
     text = build(topCount)
   }
-  return text
+  return enforceReminderBudget(text, budget)
 }
 
 /**

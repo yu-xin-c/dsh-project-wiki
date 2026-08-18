@@ -73,7 +73,7 @@ export interface ExistingPageRef {
 }
 /** Build the extraction system prompt, including existing pages for merge/dedupe guidance. */
 export declare function extractionSystem(existingRefs?: readonly ExistingPageRef[]): string;
-/** Frame notes as bounded JSON-ish text, keeping the most recent entries within budget. */
+/** Frame notes for diagnostics and tests using the same oldest-first batching policy. */
 export declare function frameNotes(entries: readonly WikiNoteEntry[], maxBytes?: number): string;
 /** Parse and validate the model's strict-JSON extraction output. */
 export declare function extractProposalJson(text: string, maxProposals: number): WikiProposalInput[] | undefined;
@@ -83,6 +83,7 @@ export declare function runConsolidation(deps: ConsolidationDeps, entries: reado
     readonly signal?: AbortSignal;
 }, turn: TurnContext, existingRefs?: readonly ExistingPageRef[]): Promise<{
     created: number;
+    remaining: number;
 }>;
 /** Consolidate on a per-workspace idle + cooldown policy after each root-agent turn. */
 export declare function installAutoDraft(ctx: AutoDraftHost, service: WikiService, options: AutoDraftOptions, createAssembler: () => AssemblerLike): () => void;
