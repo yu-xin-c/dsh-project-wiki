@@ -5,3 +5,7 @@
       config:
         directory: .dsh/wiki
         maxPages: 1000
+        readonly: false
+        captureDrafts: false
+        autoDraft: false
+        draftIdleMs: 900000

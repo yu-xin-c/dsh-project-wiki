@@ -1,4 +1,5 @@
-import type { WikiActor, WikiPage, WikiPageInput, WikiProposal, WikiSearchHit, WikiStaleResult } from './types.ts';
+import type { WikiActor, WikiHealthReport, WikiHistoryEntry, WikiNoteEntry, WikiPage, WikiPageInput, WikiPageKind, WikiProposal, WikiProposalInput, WikiSearchHit, WikiStaleResult } from './types.ts';
+import { type WikiExportBundle, type WikiImportInput } from './wiki-store.ts';
 interface ServiceContext {
     readonly agents: {
         get(id: string): {
@@ -32,6 +33,7 @@ export interface WikiPageSummary {
     readonly title: string;
     readonly summary: string;
     readonly tags: readonly string[];
+    readonly kind: WikiPageKind;
     readonly links: readonly string[];
     readonly sourceCount: number;
     readonly staleSources: readonly string[];
@@ -61,11 +63,32 @@ export declare class WikiService {
     search(scope: WikiScope, query: string, limit: number, signal?: AbortSignal): Promise<WikiSearchHit[]>;
     save(scope: WikiScope, input: WikiPageInput, signal?: AbortSignal): Promise<WikiPage>;
     delete(scope: WikiScope, id: string, signal?: AbortSignal): Promise<void>;
-    propose(scope: WikiScope, input: Omit<WikiPageInput, 'id'>, signal?: AbortSignal): Promise<WikiProposal>;
+    propose(scope: WikiScope, input: WikiProposalInput, signal?: AbortSignal): Promise<WikiProposal>;
     applyProposal(scope: WikiScope, id: string, signal?: AbortSignal): Promise<WikiPage>;
     rejectProposal(scope: WikiScope, id: string, signal?: AbortSignal): Promise<void>;
     backlinks(scope: WikiScope, id: string, signal?: AbortSignal): Promise<WikiPageSummary[]>;
     scanStale(scope: WikiScope, persist: boolean, signal?: AbortSignal): Promise<WikiStaleResult[]>;
+    history(scope: WikiScope, idOrSlug: string, signal?: AbortSignal): Promise<WikiHistoryEntry[]>;
+    health(scope: WikiScope, signal?: AbortSignal): Promise<WikiHealthReport>;
+    exportWiki(scope: WikiScope, signal?: AbortSignal): Promise<WikiExportBundle>;
+    importWiki(scope: WikiScope, input: WikiImportInput, signal?: AbortSignal): Promise<{
+        created: number;
+    }>;
+    /** Host-internal: append a raw session-memory block to the workspace notes file. */
+    appendNote(cwd: string, entry: WikiNoteEntry): Promise<void>;
+    readNotes(cwd: string): Promise<WikiNoteEntry[]>;
+    /** Accepted-page id/slug/title refs, for auto-draft merge/dedupe guidance. */
+    listPageRefs(cwd: string): Promise<Array<{
+        id: string;
+        slug: string;
+        title: string;
+    }>>;
+    readDraftCursor(cwd: string): Promise<Record<string, number>>;
+    writeDraftCursor(cwd: string, cursor: Record<string, number>): Promise<void>;
+    /** Host-internal: persist extracted knowledge as review proposals (human approval still applies). */
+    draftProposals(cwd: string, actor: WikiActor, inputs: readonly WikiProposalInput[]): Promise<number>;
     private resolve;
+    /** Resolve a registered workspace and its store directly from a working directory. */
+    private resolveByCwd;
 }
 export {};
