@@ -4,6 +4,18 @@ export declare const inject: string[];
 export interface Config {
     readonly directory?: string;
     readonly maxPages?: number;
+    /** When true, agents can only read the Wiki; propose/import/apply tools are not installed. */
+    readonly readonly?: boolean;
+    /** When true, session notes are consolidated into review proposals by the agent's own model. */
+    readonly autoDraft?: boolean;
+    /** Min idle time after the last turn before auto-draft consolidation may run. */
+    readonly draftIdleMs?: number;
+    readonly draftIntervalMs?: number;
+    readonly draftTimeoutMs?: number;
+    readonly draftMaxProposals?: number;
+    /** Provider/model override for auto-draft; both must be set together, otherwise the session route is used. */
+    readonly draftProvider?: string;
+    readonly draftModel?: string;
 }
 export declare const Config: any;
 export declare function needsHumanApproval(exec: {

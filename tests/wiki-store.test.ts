@@ -110,6 +110,17 @@ test('rejects source symlinks that leave the workspace', { skip: process.platfor
   }
 })
 
+test('serializes concurrent updates to one page so revisions never lose updates', async () => {
+  await fixture(async (_root, store) => {
+    const created = await store.savePage({ title: 'Shared page', body: 'v0' }, actor)
+    const concurrent = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      store.savePage({ id: created.id, title: 'Shared page', body: `v${index + 1}` }, actor)))
+    assert.deepEqual(concurrent.map(page => page.revision).sort((a, b) => a - b), [2, 3, 4, 5, 6, 7, 8, 9])
+    assert.equal((await store.listPages()).length, 1)
+    assert.equal((await store.readPage(created.id)).revision, 9)
+  })
+})
+
 test('rejects a wiki directory symlink that leaves the workspace', { skip: process.platform === 'win32' }, async () => {
   const outside = await mkdtemp(path.join(os.tmpdir(), 'dsh-project-wiki-root-outside-'))
   try {

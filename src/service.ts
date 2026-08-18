@@ -1,14 +1,19 @@
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type {
   WikiActor,
+  WikiHealthReport,
+  WikiHistoryEntry,
+  WikiNoteEntry,
   WikiPage,
   WikiPageInput,
+  WikiPageKind,
   WikiProposal,
+  WikiProposalInput,
   WikiSearchHit,
   WikiStaleResult,
   WikiWorkspaceScope,
 } from './types.ts'
-import { WikiStore } from './wiki-store.ts'
+import { WikiStore, type WikiExportBundle, type WikiImportInput } from './wiki-store.ts'
 
 interface ServiceContext {
   readonly agents: {
@@ -42,6 +47,7 @@ export interface WikiPageSummary {
   readonly title: string
   readonly summary: string
   readonly tags: readonly string[]
+  readonly kind: WikiPageKind
   readonly links: readonly string[]
   readonly sourceCount: number
   readonly staleSources: readonly string[]
@@ -78,6 +84,7 @@ function summaryOf(page: WikiPage): WikiPageSummary {
     title: page.title,
     summary: page.summary,
     tags: page.tags,
+    kind: page.kind,
     links: page.links,
     sourceCount: page.sources.length,
     staleSources: page.staleSources,
@@ -156,7 +163,7 @@ export class WikiService {
     throwIfCancelled(signal)
   }
 
-  async propose(scope: WikiScope, input: Omit<WikiPageInput, 'id'>, signal?: AbortSignal): Promise<WikiProposal> {
+  async propose(scope: WikiScope, input: WikiProposalInput, signal?: AbortSignal): Promise<WikiProposal> {
     const resolved = await this.resolve(scope, signal)
     const proposal = await resolved.store.createProposal(input, actorOf(scope))
     throwIfCancelled(signal)
@@ -190,6 +197,73 @@ export class WikiService {
     return result
   }
 
+  async history(scope: WikiScope, idOrSlug: string, signal?: AbortSignal): Promise<WikiHistoryEntry[]> {
+    const resolved = await this.resolve(scope, signal)
+    const entries = await resolved.store.listHistory(idOrSlug)
+    throwIfCancelled(signal)
+    return entries
+  }
+
+  async health(scope: WikiScope, signal?: AbortSignal): Promise<WikiHealthReport> {
+    const resolved = await this.resolve(scope, signal)
+    const report = await resolved.store.health()
+    throwIfCancelled(signal)
+    return report
+  }
+
+  async exportWiki(scope: WikiScope, signal?: AbortSignal): Promise<WikiExportBundle> {
+    const resolved = await this.resolve(scope, signal)
+    const bundle = await resolved.store.exportWiki()
+    throwIfCancelled(signal)
+    return bundle
+  }
+
+  async importWiki(scope: WikiScope, input: WikiImportInput, signal?: AbortSignal): Promise<{ created: number }> {
+    const resolved = await this.resolve(scope, signal)
+    const result = await resolved.store.importWiki(input, actorOf(scope))
+    throwIfCancelled(signal)
+    return result
+  }
+
+  /** Host-internal: append a raw session-memory block to the workspace notes file. */
+  async appendNote(cwd: string, entry: WikiNoteEntry): Promise<void> {
+    const resolved = await this.resolveByCwd(cwd)
+    await resolved.store.appendNote(entry)
+  }
+
+  async readNotes(cwd: string): Promise<WikiNoteEntry[]> {
+    const resolved = await this.resolveByCwd(cwd)
+    return resolved.store.readNotes()
+  }
+
+  /** Accepted-page id/slug/title refs, for auto-draft merge/dedupe guidance. */
+  async listPageRefs(cwd: string): Promise<Array<{ id: string; slug: string; title: string }>> {
+    const resolved = await this.resolveByCwd(cwd)
+    const pages = await resolved.store.listPages()
+    return pages.map(page => ({ id: page.id, slug: page.slug, title: page.title }))
+  }
+
+  async readDraftCursor(cwd: string): Promise<Record<string, number>> {
+    const resolved = await this.resolveByCwd(cwd)
+    return resolved.store.readDraftCursor()
+  }
+
+  async writeDraftCursor(cwd: string, cursor: Record<string, number>): Promise<void> {
+    const resolved = await this.resolveByCwd(cwd)
+    await resolved.store.writeDraftCursor(cursor)
+  }
+
+  /** Host-internal: persist extracted knowledge as review proposals (human approval still applies). */
+  async draftProposals(cwd: string, actor: WikiActor, inputs: readonly WikiProposalInput[]): Promise<number> {
+    const resolved = await this.resolveByCwd(cwd)
+    let created = 0
+    for (const input of inputs) {
+      await resolved.store.createProposal(input, actor)
+      created += 1
+    }
+    return created
+  }
+
   private async resolve(scope: WikiScope, signal?: AbortSignal): Promise<{
     readonly scope: WikiWorkspaceScope
     readonly store: WikiStore
@@ -199,11 +273,31 @@ export class WikiService {
     if (agent === undefined) throw new Error('The wiki UI/tool requires a live source session.')
     const cwd = agent.session.header.cwd
     if (cwd === undefined) throw new Error('The source session has no workspace directory.')
-    const workspace = await this.ctx.workspaceRegistry.resolveByPath(cwd)
-    if (workspace === undefined) throw new Error('The source session directory is not registered as a DSH workspace.')
+    const resolved = await this.resolveByCwd(cwd)
     if (this.ctx.agents.get(SessionId(scope.sessionId)) !== agent) {
       throw new Error('The wiki UI/tool requires a live source session.')
     }
+    return {
+      scope: {
+        sessionId: scope.sessionId,
+        workspaceId: resolved.workspaceId,
+        workspaceName: resolved.workspaceName,
+        workspacePath: resolved.workspacePath,
+        actorKind: scope.actorKind,
+      },
+      store: resolved.store,
+    }
+  }
+
+  /** Resolve a registered workspace and its store directly from a working directory. */
+  private async resolveByCwd(cwd: string): Promise<{
+    readonly workspacePath: string
+    readonly workspaceId: string
+    readonly workspaceName: string
+    readonly store: WikiStore
+  }> {
+    const workspace = await this.ctx.workspaceRegistry.resolveByPath(cwd)
+    if (workspace === undefined) throw new Error('The source session directory is not registered as a DSH workspace.')
     const workspacePath = workspace.path
     let store = this.stores.get(workspacePath)
     if (store === undefined) {
@@ -211,13 +305,9 @@ export class WikiService {
       this.stores.set(workspacePath, store)
     }
     return {
-      scope: {
-        sessionId: scope.sessionId,
-        workspaceId: String(workspace.id),
-        workspaceName: workspace.title,
-        workspacePath,
-        actorKind: scope.actorKind,
-      },
+      workspacePath,
+      workspaceId: String(workspace.id),
+      workspaceName: workspace.title,
       store,
     }
   }

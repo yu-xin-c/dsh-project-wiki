@@ -27,12 +27,19 @@ DSH Project Wiki 提供一层可控的项目记忆：
 | --- | --- |
 | 原生 Web 界面 | 在 DSH 会话中增加 **Wiki** 标签，集中展示页面、提案、状态和正文 |
 | Markdown 编辑 | 创建、编辑和删除页面，支持 GFM 表格、列表、代码块等语法 |
-| 全文检索 | 使用 SQLite FTS5 搜索标题、摘要、标签和正文 |
-| 提案审核 | Agent 提案与正式页面分开保存，用户可以在界面中接受或拒绝 |
+| 全文检索 | 使用 SQLite FTS5 搜索标题、摘要、标签和正文，stale 页面自动降权 |
+| 提案审核 | Agent 提案与正式页面分开保存，用户可以在界面中接受或拒绝；提案可指向已有页面以提出更新 |
 | 来源指纹 | 保存页面时计算来源文件 SHA-256，并显示短指纹用于审查 |
 | 过期扫描 | 比较已记录指纹和当前文件，标记变化或缺失的来源 |
 | 知识图谱与双向链接 | 正文使用 `[[page-slug]]` 或 `[[Page title]]` 建立关系，自动计算反向链接并生成可交互图谱 |
-| 修订记录 | 页面记录 revision、创建时间、更新时间及 Web/Agent 操作者 |
+| 修订记录 | 页面记录 revision；每次覆盖或删除前把旧版本归档到 `history/`，可审计或恢复 |
+| 会话记忆摘要 | 会话第一步自动注入工作区 Wiki 摘要（页面/提案/stale/未解析链接概览），细节仍按需检索 |
+| 记忆卫生 | `wiki_health` 报告孤儿页（无反向链接且 30 天未更新）、超期提案（14 天未审）和未解析链接 |
+| 知识共享 | `wiki_export` / `wiki_import` 打包或导入 Wiki，导入内容一律先成为待审提案 |
+| 密钥防护 | 页面和提案落盘前扫描常见密钥形状，命中即拒绝，避免密钥进入 git 历史 |
+| 分层记忆 | 页面分为 `knowledge` 与 `conventions`（稳定项目规则，会话摘要中置顶） |
+| 会话草稿 | 每个根 Agent 回合自动追加到 `notes.md`（密钥已脱敏），作为原始记忆层 |
+| 自动沉淀 | `autoDraft: true` 时按空闲+冷却策略把草稿交给 Agent 自身模型抽取，产出**待审提案**；带配额退避与现有页面去重引导 |
 | Agent 工具 | 根 Agent 可以搜索、读取、检查来源、创建提案和应用提案 |
 
 ## 工作方式
@@ -129,14 +136,18 @@ Wiki 必须依附于一个仍然存在的源 Session，并且 Session 的目录�
 
 | 工具 | 类型 | 用途 |
 | --- | --- | --- |
-| `wiki_search` | 只读 | 搜索当前项目 Wiki，结果数量限制在 1-50 |
-| `wiki_read` | 只读 | 按页面 ID 或 slug 读取正文、来源、修订和状态 |
+| `wiki_search` | 只读 | 搜索当前项目 Wiki，结果数量限制在 1-50，stale 页面排后 |
+| `wiki_read` | 只读 | 按页面 ID 或 slug 读取正文、来源、修订、kind 和状态 |
 | `wiki_backlinks` | 只读 | 查询链接到目标页面的其他页面 |
+| `wiki_history` | 只读 | 列出页面的历史修订（已删除页面可按 slug 读取） |
 | `wiki_check_stale` | 只读 | 比较来源指纹，不修改已接受页面 |
-| `wiki_propose` | 需批准 | 创建待审核 Wiki 提案，不覆盖正式页面 |
+| `wiki_health` | 只读 | 记忆卫生报告：孤儿页、超期提案、stale 数、未解析链接 |
+| `wiki_export` | 只读 | 导出全部页面和提案为 JSON bundle |
+| `wiki_propose` | 需批准 | 创建待审核 Wiki 提案；传 `page_id` 可对已有页面提出更新 |
+| `wiki_import` | 需批准 | 把 `wiki_export` bundle 的页面导入为待审提案 |
 | `wiki_apply_proposal` | 需批准 | 接受提案并生成带新来源指纹的正式页面 |
 
-`wiki_propose` 和 `wiki_apply_proposal` 会触发 DSH 人工批准流程。Web 中的保存、接受和拒绝是用户直接执行的显式操作。
+`wiki_propose`、`wiki_import` 和 `wiki_apply_proposal` 会触发 DSH 人工批准流程。Web 中的保存、接受和拒绝是用户直接执行的显式操作。
 
 ## 数据布局
 
@@ -146,12 +157,15 @@ Wiki 必须依附于一个仍然存在的源 Session，并且 Session 的目录�
 .dsh/wiki/
 ├── pages/             # 已接受页面，Markdown + YAML frontmatter
 ├── proposals/         # 待审核提案，JSON
+├── history/           # 被覆盖或删除版本的归档（按 slug-revision 命名）
+├── notes.md           # 原始会话记忆（每个回合追加，密钥已脱敏）
+├── .auto-draft.json   # 自动沉淀的消费游标（每会话已处理的 seq）
 └── .index.sqlite      # 派生的 SQLite FTS5 全文索引
 ```
 
-页面 frontmatter 保存 ID、slug、revision、标签、来源指纹、状态、时间和操作者；正文保持普通 Markdown。可以删除 `.index.sqlite`，插件会根据 `pages/` 中的 Markdown 重新建立索引。
+页面 frontmatter 保存 ID、slug、revision、kind、标签、来源指纹、状态、时间和操作者；正文保持普通 Markdown。可以删除 `.index.sqlite`，插件会根据 `pages/` 中的 Markdown 重新建立索引。
 
-建议把 `pages/` 纳入 Git。是否提交 `proposals/` 和 `.index.sqlite` 可以按团队策略决定，通常不需要提交派生索引。
+建议把 `pages/` 纳入 Git。是否提交 `proposals/`、`history/` 和 `.index.sqlite` 可以按团队策略决定，通常不需要提交派生索引。
 
 ## 来源与过期检测
 
@@ -183,6 +197,8 @@ status: current
 - 正式 Markdown 页面与 Agent 提案分开存储。
 - SQLite 索引是派生数据，不会取代可审查的 Markdown。
 - 页面上限默认为 1000，可配置范围为 1-10000。
+- 页面与提案落盘前扫描常见密钥形状（API key、AWS、GitHub token、私钥等），命中即拒绝写入。
+- `readonly: true` 时只注册只读工具，agent 无法创建或应用提案。
 
 ## 配置
 
@@ -194,21 +210,36 @@ status: current
   config:
     directory: .dsh/wiki
     maxPages: 1000
+    readonly: false
+    autoDraft: false
+    draftIdleMs: 900000
+    draftIntervalMs: 600000
+    draftTimeoutMs: 60000
+    draftMaxProposals: 3
 ```
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `directory` | `.dsh/wiki` | 工作区内的 Wiki 相对目录，不能指向工作区外部 |
 | `maxPages` | `1000` | 单个工作区允许的最大正式页面数，范围 1-10000 |
+| `readonly` | `false` | 为 `true` 时 agent 只能读取 Wiki（不注册 propose/import/apply 工具） |
+| `autoDraft` | `false` | 为 `true` 时把 `notes.md` 草稿交给 Agent 自身模型抽取为待审提案 |
+| `draftIdleMs` | `900000` | 距最近一次会话活动至少空闲这么久才允许整合（不打扰进行中的工作） |
+| `draftIntervalMs` | `600000` | 同一工作区两次自动沉淀的最小间隔（10 分钟） |
+| `draftTimeoutMs` | `60000` | 单次模型抽取调用的超时 |
+| `draftMaxProposals` | `3` | 每次抽取最多生成的提案数 |
+| `draftProvider` / `draftModel` | — | 可选模型覆盖，必须成对配置；缺省时使用会话自身的 provider/model |
 
 用户可以在自己的 profile `cordis.patch.yml` 中按同一 entry ID 覆盖配置。DSH patch 会替换整段 `config`，因此覆盖时应同时写出所有需要保留的字段。
 
 ## 当前边界
 
-- 这是项目级本地 Wiki，不提供云同步或跨工作区共享。
+- 这是项目级本地 Wiki，不提供云同步或跨工作区共享（可用 `wiki_export` / `wiki_import` 手动迁移）。
 - 搜索目前是 FTS5 词法检索，不包含 embedding 或向量数据库。
-- 插件检测来源变化，但不会自动判断新代码应该如何改写结论。
+- 插件检测来源变化并支持"对已有页面提出更新提案"，但不会自动改写结论——改写内容由 Agent 起草、人审后生效。
 - 页面必须由 Web 用户显式保存，或由用户批准 Agent 提案后进入正式知识库。
+- 会话记忆摘要只在会话开始时注入；会话中途 Wiki 变化不会热更新摘要（Wiki 工具本身始终是活数据）。
+- 自动沉淀（`autoDraft`）默认关闭；开启后由 Agent 自身模型抽取，抽取内容始终先成为待审提案，绝不直接进入正式页面。
 
 这些限制是有意的：项目知识应该可见、可审查，并由人决定何时成为长期事实。
 

@@ -4,9 +4,18 @@ declare module '@deepseek-ai/cordis' {
     readonly workspaceRegistry: any
     readonly tools: any
     readonly connection: any
+    readonly llm: any
     readonly logger: { warn(message: string): void }
     effect<T>(factory: () => T | Promise<T>, label?: string): T
     on(name: string, listener: (...args: any[]) => any): () => void
+  }
+}
+
+declare module '@deepseek-ai/dsh-llm' {
+  export class BlockAssembler {
+    push(chunk: unknown): void
+    readonly finish: { kind: string; failure?: { message: string; code?: string } } | undefined
+    blocks(): Array<{ type: string; text?: string }>
   }
 }
 
